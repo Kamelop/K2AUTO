@@ -10288,21 +10288,27 @@ end
 ------------------------------------------------------------
 -- NOTIFICATION REMOTE (Traced source — not PlayerGui scan)
 ------------------------------------------------------------
-local _cachedNotificationRemote = nil
 local function getNotificationRemote()
-	if _cachedNotificationRemote and _cachedNotificationRemote.Parent then
-		return _cachedNotificationRemote
-	end
 	local rs = game:GetService("ReplicatedStorage")
+	local controllers = rs:FindFirstChild("Controllers")
+	if not controllers then return nil end
+	local ok, mod = pcall(function()
+		return require(controllers:FindFirstChild("NotificationController", true))
+	end)
+	if not ok or type(mod) ~= "table" or type(mod.Start) ~= "function" then
+		return nil
+	end
+	local getupvalues_ = (debug and debug.getupvalues) or getupvalues
+	if not getupvalues_ then return nil end
+	local ok2, ups = pcall(getupvalues_, mod.Start)
+	if not ok2 or type(ups) ~= "table" then return nil end
 	local packages = rs:FindFirstChild("Packages")
 	local net = packages and packages:FindFirstChild("Net")
-	if not net then return nil end
-	-- Resolve by remote name without requiring NotificationController.
-	for _, obj in ipairs(net:GetDescendants()) do
-		if (obj:IsA("RemoteEvent") or obj:IsA("UnreliableRemoteEvent"))
-			and obj.Name:lower():find("notification", 1, true) then
-			_cachedNotificationRemote = obj
-			return obj
+	for _, v in pairs(ups) do
+		if typeof(v) == "Instance" and (v:IsA("RemoteEvent") or v:IsA("UnreliableRemoteEvent")) then
+			if not net or v.Parent == net then
+				return v
+			end
 		end
 	end
 	return nil
@@ -13401,7 +13407,33 @@ task.spawn(function()
 
 	local function resolveLiveboardRemotes()
 		local newEntry, claimEntry, getEntries
-		-- Never require game-owned controllers. Resolve only exposed remotes.
+		local controllers = RS:FindFirstChild("Controllers")
+		local modScript = controllers and controllers:FindFirstChild("LiveboardController", true)
+		if modScript and modScript:IsA("ModuleScript") then
+			local ok, mod = pcall(require, modScript)
+			if ok and type(mod) == "table" and type(mod.Start) == "function" then
+				local events = collectOfType(mod.Start, "RemoteEvent")
+				local funcs = collectOfType(mod.Start, "RemoteFunction")
+				-- Prefer name hints; else first RE / RF from Start
+				for _, re in ipairs(events) do
+					local n = string.lower(re.Name)
+					if n:find("newentry", 1, true) or n:find("new_entry", 1, true) then
+						newEntry = newEntry or re
+					elseif n:find("claim", 1, true) then
+						claimEntry = claimEntry or re
+					end
+				end
+				newEntry = newEntry or events[1]
+				claimEntry = claimEntry or events[2]
+				for _, rf in ipairs(funcs) do
+					local n = string.lower(rf.Name)
+					if n:find("getentries", 1, true) or n:find("get_entries", 1, true) or n:find("entries", 1, true) then
+						getEntries = getEntries or rf
+					end
+				end
+				getEntries = getEntries or funcs[1]
+			end
+		end
 		-- Fallback: scan Net for liveboard leaves
 		if Net then
 			for _, c in ipairs(Net:GetDescendants()) do
@@ -13463,8 +13495,26 @@ task.spawn(function()
 	local function SendInvite(userId)
 		userId = tonumber(userId)
 		if not userId then return false end
-		-- Avoid requiring TradeController from the executor context.
-		if Net then
+		local controllers = RS:FindFirstChild("Controllers")
+		local tradeScript = controllers and controllers:FindFirstChild("TradeController", true)
+		if tradeScript and tradeScript:IsA("ModuleScript") then
+			local ok, mod = pcall(require, tradeScript)
+			if ok and type(mod) == "table" and type(mod.SendInvite) == "function" then
+				local done, okSend = false, false
+				local okCall = pcall(function()
+					mod:SendInvite(userId, function(success)
+						okSend = success ~= false
+						done = true
+					end)
+				end)
+				if okCall then
+					local t0 = os.clock()
+					while not done and os.clock() - t0 < 3 do task.wait(0.05) end
+					if done then return okSend end
+					return true
+				end
+			end
+		end
 			for _, c in ipairs(Net:GetDescendants()) do
 				if c:IsA("RemoteFunction") then
 					local n = string.lower(c.Name)
